@@ -77,7 +77,7 @@ describe('App', () => {
     renderApp()
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Could not load the exchange rates.',
+      'The Czech National Bank is not responding.',
     )
 
     fetchMock.mockImplementation(async () => rates())
@@ -86,5 +86,23 @@ describe('App', () => {
     expect(
       await screen.findByText(/CNB rates of 12 November 2026/),
     ).toBeInTheDocument()
+  })
+
+  it.each([
+    [
+      'our own server fails',
+      async () => new Response('Boom', { status: 500 }),
+      'Koruna could not load the exchange rates (error 500).',
+    ],
+    [
+      'the network is down',
+      async () => Promise.reject(new TypeError('Failed to fetch')),
+      'Koruna cannot be reached.',
+    ],
+  ])('says what went wrong when %s', async (_, answer, message) => {
+    vi.stubGlobal('fetch', vi.fn(answer))
+    renderApp()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
   })
 })

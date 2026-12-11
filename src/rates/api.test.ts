@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import daily from './__fixtures__/daily-2026-11-12.txt?raw'
-import { fetchRates } from './api'
+import { fetchRates, RatesRequestError } from './api'
 import { parseDailyRates } from './parse'
 
 const rates = parseDailyRates(daily)
@@ -25,6 +25,19 @@ describe('fetchRates', () => {
       'fetch',
       async () => new Response('CNB is unreachable', { status: 502 }),
     )
-    await expect(fetchRates()).rejects.toThrow('Rates request failed (502)')
+    const failure = fetchRates()
+    await expect(failure).rejects.toThrow('Rates request failed (502)')
+    await expect(failure).rejects.toMatchObject({ cnbUnavailable: true })
+  })
+
+  it('tells our own server errors apart from CNB being down', async () => {
+    vi.stubGlobal('fetch', async () => new Response('Boom', { status: 500 }))
+
+    const failure = fetchRates()
+    await expect(failure).rejects.toBeInstanceOf(RatesRequestError)
+    await expect(failure).rejects.toMatchObject({
+      status: 500,
+      cnbUnavailable: false,
+    })
   })
 })

@@ -1,6 +1,6 @@
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import styled from 'styled-components'
-import { ratesQuery } from '../rates/api'
+import { ratesQuery, RatesRequestError } from '../rates/api'
 import { formatFixingDate, isFixingFromToday } from '../rates/format'
 import type { DailyRates } from '../rates/parse'
 import { theme } from '../theme/theme'
@@ -40,6 +40,33 @@ const RetryButton = styled.button`
   background: ${theme.colors.bg};
 `
 
+const ErrorText = styled.div`
+  display: grid;
+  gap: 4px;
+`
+
+/** What went wrong, in words a visitor can act on. */
+function describeFailure(error: Error): { title: string; detail: string } {
+  if (error instanceof RatesRequestError) {
+    return error.cnbUnavailable
+      ? {
+          title: 'The Czech National Bank is not responding.',
+          detail:
+            'Its exchange rates cannot be loaded right now. This is usually brief; try again in a few minutes.',
+        }
+      : {
+          title: `Koruna could not load the exchange rates (error ${error.status}).`,
+          detail:
+            'The problem is on our side, not yours. Try again in a moment.',
+        }
+  }
+  // fetch rejects only when the request never got an answer.
+  return {
+    title: 'Koruna cannot be reached.',
+    detail: 'Check your internet connection and try again.',
+  }
+}
+
 /**
  * Loads the CNB rates, then shows the converter and the list of rates. Until
  * the rates are there, the converter section shows the loading or error state.
@@ -72,16 +99,20 @@ export function RatesPanel() {
 // defeat TanStack Query's tracked properties (fewer re-renders).
 // https://tanstack.com/query/latest/docs/framework/react/guides/render-optimizations
 function RatesBody({ query }: { query: UseQueryResult<DailyRates> }) {
-  const { data, isError, isFetching, refetch } = query
+  const { data, error, isFetching, refetch } = query
   // Data first: a failed background refetch keeps the last rates, so the
   // converter (and what the user typed) stays.
   // https://tkdodo.eu/blog/status-checks-in-react-query
   if (data) return <Converter rates={data.rates} />
 
-  if (isError) {
+  if (error) {
+    const { title, detail } = describeFailure(error)
     return (
       <Card>
-        <p role="alert">Could not load the exchange rates.</p>
+        <ErrorText role="alert">
+          <p>{title}</p>
+          <Muted>{detail}</Muted>
+        </ErrorText>
         <RetryButton
           type="button"
           disabled={isFetching}
