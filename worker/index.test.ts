@@ -43,22 +43,41 @@ async function call(path: string, method = 'GET') {
 }
 
 const failures = [
-  ['CNB is unreachable', new TypeError('network error'), 'CNB is unreachable'],
+  [
+    'CNB is unreachable',
+    new TypeError('network error'),
+    'CNB is unreachable',
+    { reason: 'network', error: 'TypeError: network error' },
+  ],
+  [
+    'CNB does not answer in time',
+    new DOMException('The operation timed out.', 'TimeoutError'),
+    'CNB is unreachable',
+    { reason: 'timeout', error: 'TimeoutError: The operation timed out.' },
+  ],
   [
     'CNB fails',
     new Response('Down', { status: 503 }),
     'CNB responded with 503',
+    { reason: 'http-status', status: 503 },
   ],
   [
     'CNB returns a page that is not the rates file',
     new Response('<html>Request rejected</html>'),
     'CNB returned an unexpected format',
+    {
+      reason: 'unexpected-format',
+      status: 200,
+      error: expect.stringMatching(/^RatesParseError: /),
+    },
   ],
 ] as const
 
-// The Worker logs why it rejected a CNB file; keep that out of the test output.
+// The Worker logs every CNB call; keep that out of the test output.
+let logInfo: MockInstance<typeof console.log>
 let logError: MockInstance<typeof console.error>
 beforeEach(() => {
+  logInfo = vi.spyOn(console, 'log').mockImplementation(() => {})
   logError = vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
@@ -111,12 +130,21 @@ describe('GET /api/rates', () => {
 
   it.each(failures)(
     'returns 502 and caches nothing when %s and no rates were loaded before',
-    async (_, answer, message) => {
+    async (_, answer, message, failure) => {
       const upstream = cnbAnswers(answer)
 
       const response = await call('/api/rates')
 
       expect(response.status).toBe(502)
+      expect(logError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'cnb-fetch',
+          outcome: 'failed',
+          message,
+          ...failure,
+          served: '502',
+        }),
+      )
       expect(await response.text()).toBe(message)
       expect(response.headers.get('Cache-Control')).toBe('no-store')
 
@@ -128,7 +156,7 @@ describe('GET /api/rates', () => {
 
   it.each(failures)(
     'serves the last good rates, uncached, when %s',
-    async (_, answer) => {
+    async (_, answer, message, failure) => {
       cnbAnswers(new Response(daily))
       await call('/api/rates')
       // The short-lived copy has expired.
@@ -140,19 +168,34 @@ describe('GET /api/rates', () => {
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual(parseDailyRates(daily))
       expect(response.headers.get('Cache-Control')).toBe('no-store')
+      expect(logError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'failed',
+          message,
+          ...failure,
+          served: 'last-good',
+        }),
+      )
     },
   )
 })
 
-it('logs why a CNB file was rejected', async () => {
-  cnbAnswers(new Response('<html>Request rejected</html>'))
+it('logs each successful CNB call with its start time and duration', async () => {
+  cnbAnswers(new Response(daily))
 
   await call('/api/rates')
+  // Served from the cache: CNB is not called, so nothing is logged.
+  await call('/api/rates')
 
-  expect(logError).toHaveBeenCalledWith(
-    'CNB returned an unexpected format',
-    expect.objectContaining({ name: 'RatesParseError' }),
-  )
+  expect(logInfo).toHaveBeenCalledOnce()
+  expect(logInfo).toHaveBeenCalledWith({
+    event: 'cnb-fetch',
+    startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    durationMs: expect.any(Number),
+    colo: undefined,
+    outcome: 'ok',
+    status: 200,
+  })
 })
 
 describe('other requests', () => {

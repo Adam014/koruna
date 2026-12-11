@@ -36,28 +36,64 @@ function json(rates: DailyRates, cacheControl: string): Response {
   })
 }
 
+// Why a CNB fetch failed, as a fixed set so Workers Logs can filter on it.
+type CnbFailure = {
+  ok: false
+  message: string
+  reason: 'timeout' | 'network' | 'http-status' | 'unexpected-format'
+  status?: number
+  error?: string
+}
+
 async function loadFromCnb(): Promise<
-  { ok: true; rates: DailyRates } | { ok: false; message: string }
+  { ok: true; rates: DailyRates; status: number } | CnbFailure
 > {
   let upstream: Response
   try {
     upstream = await fetch(CNB_DAILY_URL, {
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     })
-  } catch {
-    return { ok: false, message: 'CNB is unreachable' }
+  } catch (cause) {
+    // AbortSignal.timeout() rejects with a DOMException named TimeoutError.
+    // https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static
+    const timedOut = cause instanceof Error && cause.name === 'TimeoutError'
+    return {
+      ok: false,
+      message: 'CNB is unreachable',
+      reason: timedOut ? 'timeout' : 'network',
+      error: describe(cause),
+    }
   }
   if (!upstream.ok) {
-    return { ok: false, message: `CNB responded with ${upstream.status}` }
+    return {
+      ok: false,
+      message: `CNB responded with ${upstream.status}`,
+      reason: 'http-status',
+      status: upstream.status,
+    }
   }
   try {
-    return { ok: true, rates: parseDailyRates(await upstream.text()) }
+    return {
+      ok: true,
+      rates: parseDailyRates(await upstream.text()),
+      status: upstream.status,
+    }
   } catch (cause) {
-    // An error or firewall page instead of the rates file. Logged for
-    // Workers Logs; the client only needs to know the rates are unavailable.
-    console.error('CNB returned an unexpected format', cause)
-    return { ok: false, message: 'CNB returned an unexpected format' }
+    // An error or firewall page instead of the rates file.
+    return {
+      ok: false,
+      message: 'CNB returned an unexpected format',
+      reason: 'unexpected-format',
+      status: upstream.status,
+      error: describe(cause),
+    }
   }
+}
+
+function describe(cause: unknown): string {
+  return cause instanceof Error
+    ? `${cause.name}: ${cause.message}`
+    : String(cause)
 }
 
 export default {
@@ -82,8 +118,20 @@ export default {
     let response = await cache.match(freshKey)
 
     if (!response) {
+      // One structured log line per CNB call, so an outage shows when it
+      // started, how long CNB took and why it failed. Objects passed to
+      // console.* become filterable fields in Workers Logs.
+      // https://developers.cloudflare.com/workers/observability/logs/workers-logs/
+      const startedAt = new Date()
       const result = await loadFromCnb()
+      const cnbCall = {
+        event: 'cnb-fetch',
+        startedAt: startedAt.toISOString(),
+        durationMs: Date.now() - startedAt.getTime(),
+        colo: request.cf?.colo,
+      }
       if (result.ok) {
+        console.log({ ...cnbCall, outcome: 'ok', status: result.status })
         response = json(result.rates, `public, max-age=${CACHE_SECONDS}`)
         ctx.waitUntil(
           Promise.all([
@@ -96,6 +144,13 @@ export default {
         )
       } else {
         const lastGood = await cache.match(lastGoodKey)
+        const { ok: _ok, ...failure } = result
+        console.error({
+          ...cnbCall,
+          outcome: 'failed',
+          ...failure,
+          served: lastGood ? 'last-good' : '502',
+        })
         if (!lastGood) return error(502, result.message)
         // CNB is down: serve the last good rates. The app shows their fixing
         // date, and no-store makes the next request try CNB again.
