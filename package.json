@@ -32,7 +32,7 @@
     "styled-components": "^6.7.0"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.72.1",
+    "@cloudflare/vite-plugin": "^2.0.1",
     "@cloudflare/vitest-plugin": "^1.10.3",
     "@playwright/test": "^1.65.2",
     "@testing-library/dom": "^10.4.2",
